@@ -51,6 +51,9 @@ async function prerender() {
   );
 
   const indexable = [];
+  // Title and meta description per route, for llms.txt (built from what each
+  // page already says, so it cannot drift from the site).
+  const summaries = new Map();
 
   // Routes that vercel.json redirects never serve their prerendered page, so
   // they stay out of the sitemap (a redirecting sitemap URL is a Search
@@ -80,6 +83,10 @@ async function prerender() {
       const canonical = (helmet.link?.toString() ?? "").match(/rel="canonical" href="([^"]+)"/)?.[1] ?? "";
       const selfCanonical = canonical.replace(/\/$/, "") === `https://unpaste.ai${route}`.replace(/\/$/, "");
       if (!/name="robots" content="noindex/.test(metaStr) && selfCanonical && !redirected.has(route)) indexable.push(route);
+      summaries.set(route, {
+        title: helmet.title?.toString().match(/>([^<]*)</)?.[1] ?? "",
+        description: metaStr.match(/name="description" content="([^"]*)"/)?.[1] ?? "",
+      });
       if (metaStr) {
         page = page.replace("</head>", `  ${metaStr}\n</head>`);
       }
@@ -117,6 +124,30 @@ async function prerender() {
     `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls}\n</urlset>\n`
   );
   console.log(`  sitemap.xml: ${indexable.length} indexable routes`);
+
+  // llms.txt (llmstxt.org format): the same indexable routes, each with its
+  // own title and meta description. Site suffixes are dropped from titles and
+  // dashes become plain punctuation.
+  const decode = (s) =>
+    s.replace(/&amp;/g, "&").replace(/&#x27;|&#39;/g, "'").replace(/&quot;/g, '"');
+  const cleanTitle = (t) =>
+    decode(t)
+      .replace(/^unpaste\.ai \| /i, "")
+      .replace(/ \| unpaste\.ai$/i, "")
+      .replace(/ [—–] Unpaste$/, "")
+      .replace(/ [—–] /g, ": ");
+  const cleanDesc = (d) => decode(d).replace(/ [—–] /g, ", ");
+  const home = summaries.get("/");
+  const lines = indexable.map((r) => {
+    const { title, description } = summaries.get(r);
+    const url = `https://unpaste.ai${r === "/" ? "/" : r}`;
+    return `- [${cleanTitle(title)}](${url})${description ? `: ${cleanDesc(description)}` : ""}`;
+  });
+  writeFileSync(
+    resolve(root, "dist/public/llms.txt"),
+    `# Unpaste\n\n> ${cleanDesc(home.description)}\n\n## Pages\n\n${lines.join("\n")}\n`
+  );
+  console.log(`  llms.txt: ${indexable.length} pages`);
 
   console.log(`\n✓ Prerendered ${routes.length} routes`);
 }
